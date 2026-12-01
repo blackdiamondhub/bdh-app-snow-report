@@ -45,7 +45,7 @@ temperature at the top of the mountain.
 ## Assistant tools
 
 The hub's assistant (e.g. the voice app) can read the snow report through one read-only tool,
-offered in every mode (guest, dashboard and owner). The hub only offers it when `snow_report` is
+offered to both roles (guest and admin). The hub only offers it when `snow_report` is
 in its `assistant_apps` setting (Settings > Location > Assistant).
 
 | Tool | Params | Answers |

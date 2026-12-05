@@ -359,41 +359,56 @@ class SnowReportScrollHintTest(StaticLiveServerTestCase):
         cls.browser.quit()
         super().tearDownClass()
 
-    # Text, controls and images (not aria-hidden decoration) the shown hint meets.
-    COVERED = """
-    const hint = document.querySelector('.hub-scroll-hint.on');
-    if (!hint) return null;
-    const h = hint.getBoundingClientRect(), out = [];
-    const meet = (r) => r.width > 0 && r.height > 0 && r.left < h.right && h.left < r.right
-        && r.top < h.bottom && h.top < r.bottom;
-    const decor = (e) => !!e.closest('[aria-hidden="true"]');
-    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange();
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-        const p = n.parentElement;
-        if (!/\\S/.test(n.nodeValue) || !p || decor(p) || p.closest('script, style')) continue;
-        range.selectNodeContents(n);
-        for (const r of range.getClientRects()) if (meet(r)) out.push(n.nodeValue.trim());
+    # The page's own hint (scrollhint.js puts it straight under body; this page
+    # has no other scroller there), whether it is on, and the visible text and
+    # controls it lies over. Only the mountains, the page's known decoration,
+    # may sit under it: this oracle does not share the hub's idea of art.
+    PAGE_HINT = """
+    const hints = document.querySelectorAll('body > .hub-scroll-hint');
+    if (hints.length !== 1) return {count: hints.length};
+    const hint = hints[0], on = hint.classList.contains('on'), out = [];
+    if (on) {
+        const h = hint.getBoundingClientRect();
+        const meet = (r) => r.width > 0 && r.height > 0 && r.left < h.right && h.left < r.right
+            && r.top < h.bottom && h.top < r.bottom;
+        const skip = (e) => !!e.closest('svg.mc-mountains, .hub-scroll-hint, script, style');
+        const shown = (e) => e.checkVisibility({opacityProperty: true, visibilityProperty: true});
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange();
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+            const p = n.parentElement;
+            if (!/\\S/.test(n.nodeValue) || !p || skip(p) || !shown(p)) continue;
+            range.selectNodeContents(n);
+            for (const r of range.getClientRects()) if (meet(r)) out.push(n.nodeValue.trim());
+        }
+        document.querySelectorAll('a[href], button, input, select, textarea, [role=button], [tabindex], img, svg')
+            .forEach(e => { if (!skip(e) && shown(e) && meet(e.getBoundingClientRect())) out.push(e.outerHTML.slice(0, 60)); });
     }
-    document.querySelectorAll('a[href], button, input, select, img, svg').forEach(e => {
-        if (!decor(e) && meet(e.getBoundingClientRect())) out.push(e.outerHTML.slice(0, 60));
-    });
-    return out;
+    // The page scroller: body on this page (overflow:auto), else the document.
+    const b = document.body, d = document.scrollingElement;
+    const s = b.scrollHeight - b.clientHeight > 1 && getComputedStyle(b).overflowY !== 'visible' ? b : d;
+    return {count: 1, on: on, over: out, bottom: s.scrollTop + s.clientHeight >= s.scrollHeight - 1};
     """
+
+    def page_hint(self):
+        return self.browser.execute_script(self.PAGE_HINT)
 
     @patch("snow_report.views.get_forecast", side_effect=lambda: parse_forecast(open_meteo_payload()))
     @patch("snow_report.views.get_resort", side_effect=lambda: fixture("weather_bad_data.html"))
     def test_scroll_hint_hides_at_bottom(self, *_):
         b = self.browser
         b.get(f"{self.live_server_url}/snow_report/")
+        seen = {}
         WebDriverWait(b, 10).until(
-            lambda d: d.execute_script(self.COVERED) is not None,
+            lambda d: (seen.clear(), seen.update(self.page_hint())) and seen.get("on"),
             "Scroll hint should show while there is more to scroll",
         )
-        self.assertEqual(b.execute_script(self.COVERED), [], "the hint lies over text or a control")
+        # The sample that saw it on, so the overlap is checked while it is shown.
+        self.assertFalse(seen["bottom"], seen)
+        self.assertEqual(seen["over"], [], "the hint lies over text or a control")
         b.execute_script("window.scrollTo(0, document.body.scrollHeight); document.body.scrollTop = document.body.scrollHeight;")
         WebDriverWait(b, 5).until(
-            lambda d: d.execute_script("return !document.querySelector('.hub-scroll-hint.on')"),
-            "Scroll hint should hide after scrolling to bottom",
+            lambda d: (lambda h: h.get("bottom") and h.get("on") is False)(self.page_hint()),
+            "Scroll hint should hide once the page is at the bottom",
         )
 
 

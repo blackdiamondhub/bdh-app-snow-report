@@ -338,29 +338,60 @@ class HubUnitsTests(TestCase):
 
 @tag("selenium")
 class SnowReportScrollHintTest(StaticLiveServerTestCase):
+    """The hub's shared scroll hint (base.html, scrollhint.js) on this page.
+
+    Shot at the Connect display's 1920x1080, where the cards leave room beside
+    them. The hint never lies over text or a control (hub #484), so at
+    narrower sizes, where the cards fill the width, it is rightly hidden. The
+    mountains pinned along the bottom are decoration and must not hide it
+    (hub #512).
+    """
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
         from tests.selenium_helpers import get_chrome_options
         cls.browser = webdriver.Chrome(options=get_chrome_options())
-        cls.browser.set_window_size(1280, 700)
+        cls.browser.set_window_size(1920, 1080)
 
     @classmethod
     def tearDownClass(cls):
         cls.browser.quit()
         super().tearDownClass()
 
+    # Text, controls and images (not aria-hidden decoration) the shown hint meets.
+    COVERED = """
+    const hint = document.querySelector('.hub-scroll-hint.on');
+    if (!hint) return null;
+    const h = hint.getBoundingClientRect(), out = [];
+    const meet = (r) => r.width > 0 && r.height > 0 && r.left < h.right && h.left < r.right
+        && r.top < h.bottom && h.top < r.bottom;
+    const decor = (e) => !!e.closest('[aria-hidden="true"]');
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange();
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        const p = n.parentElement;
+        if (!/\\S/.test(n.nodeValue) || !p || decor(p) || p.closest('script, style')) continue;
+        range.selectNodeContents(n);
+        for (const r of range.getClientRects()) if (meet(r)) out.push(n.nodeValue.trim());
+    }
+    document.querySelectorAll('a[href], button, input, select, img, svg').forEach(e => {
+        if (!decor(e) && meet(e.getBoundingClientRect())) out.push(e.outerHTML.slice(0, 60));
+    });
+    return out;
+    """
+
     @patch("snow_report.views.get_forecast", side_effect=lambda: parse_forecast(open_meteo_payload()))
     @patch("snow_report.views.get_resort", side_effect=lambda: fixture("weather_bad_data.html"))
     def test_scroll_hint_hides_at_bottom(self, *_):
-        # The chevron comes from the hub's shared scroll hint (base.html).
-        self.browser.get(f"{self.live_server_url}/snow_report/")
-        WebDriverWait(self.browser, 10).until(
-            lambda d: d.execute_script("return !!document.querySelector('.hub-scroll-hint.on')"),
+        b = self.browser
+        b.get(f"{self.live_server_url}/snow_report/")
+        WebDriverWait(b, 10).until(
+            lambda d: d.execute_script(self.COVERED) is not None,
             "Scroll hint should show while there is more to scroll",
         )
-        self.browser.execute_script("window.scrollTo(0, document.body.scrollHeight); document.body.scrollTop = document.body.scrollHeight;")
-        WebDriverWait(self.browser, 5).until(
+        self.assertEqual(b.execute_script(self.COVERED), [], "the hint lies over text or a control")
+        b.execute_script("window.scrollTo(0, document.body.scrollHeight); document.body.scrollTop = document.body.scrollHeight;")
+        WebDriverWait(b, 5).until(
             lambda d: d.execute_script("return !document.querySelector('.hub-scroll-hint.on')"),
             "Scroll hint should hide after scrolling to bottom",
         )
